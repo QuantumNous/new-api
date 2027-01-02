@@ -67,12 +67,12 @@ func SetRelayRouter(router *gin.Engine) {
 	playgroundRouter.Use(middleware.SystemPerformanceCheck())
 	playgroundRouter.Use(middleware.UserAuth())
 	{
-		playgroundRouter.POST("/chat/completions", middleware.Distribute(), controller.Playground)
+		playgroundRouter.POST("/chat/completions", middleware.PlaygroundGroup(), middleware.Distribute(), controller.Playground)
 		// Image generation shares the /v1/images/generations host protocol
-		// endpoint with the relay API, so a task plugin claim has to be
-		// resolved before the distributor picks a channel.
+		// endpoint with the relay API, so the playground group must be resolved
+		// before the task plugin endpoint and the distributor pick a channel.
 		playgroundRouter.POST("/images/generations",
-			middleware.RouteTaskPluginEndpoint(), middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(),
+			middleware.PlaygroundGroup(), middleware.RouteTaskPluginEndpoint(), middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(),
 			controller.PlaygroundImage)
 	}
 	relayV1Router := router.Group("/v1")

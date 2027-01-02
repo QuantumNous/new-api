@@ -31,6 +31,46 @@ type ModelRequest struct {
 	Group string `json:"group,omitempty"`
 }
 
+var errPlaygroundGroupDenied = errors.New("playground group access denied")
+
+// PlaygroundGroup validates and applies the optional group override in a
+// playground request body before downstream middleware selects a channel.
+func PlaygroundGroup() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/pg/") {
+			if err := applyPlaygroundGroup(c); err != nil {
+				abortPlaygroundGroupError(c, err)
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
+func abortPlaygroundGroupError(c *gin.Context, err error) {
+	if errors.Is(err, errPlaygroundGroupDenied) {
+		abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
+		return
+	}
+	abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidPlayground, map[string]any{"Error": err.Error()}))
+}
+
+func applyPlaygroundGroup(c *gin.Context) error {
+	usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	playgroundRequest := &dto.PlayGroundRequest{}
+	if err := common.UnmarshalBodyReusable(c, playgroundRequest); err != nil {
+		return err
+	}
+	if playgroundRequest.Group == "" || playgroundRequest.Group == usingGroup {
+		return nil
+	}
+	if !service.GroupInUserUsableGroups(usingGroup, playgroundRequest.Group) {
+		return errPlaygroundGroupDenied
+	}
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, playgroundRequest.Group)
+	return nil
+}
+
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		var channel *model.Channel
@@ -81,19 +121,9 @@ func Distribute() func(c *gin.Context) {
 				}
 				// check path is a playground relay path
 				if strings.HasPrefix(c.Request.URL.Path, "/pg/") {
-					usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-					playgroundRequest := &dto.PlayGroundRequest{}
-					err = common.UnmarshalBodyReusable(c, playgroundRequest)
-					if err != nil {
-						abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidPlayground, map[string]any{"Error": err.Error()}))
+					if err := applyPlaygroundGroup(c); err != nil {
+						abortPlaygroundGroupError(c, err)
 						return
-					}
-					if playgroundRequest.Group != "" {
-						if !service.GroupInUserUsableGroups(usingGroup, playgroundRequest.Group) && playgroundRequest.Group != usingGroup {
-							abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
-							return
-						}
-						common.SetContextKey(c, constant.ContextKeyUsingGroup, playgroundRequest.Group)
 					}
 				}
 			}
@@ -420,6 +450,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
+	normalizedPath := common.NormalizeRelayPath(c.Request.URL.Path)
 	if modelName := c.GetString("resolved_task_model"); modelName != "" {
 		modelRequest.Model = modelName
 	} else if strings.Contains(c.Request.URL.Path, "/mj/") {
@@ -538,9 +569,9 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/tools/fetch") {
 		modelRequest.Model = constant.DeepSeekFetchModel
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") {
+	if strings.HasPrefix(normalizedPath, "/v1/images/generations") {
 		modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "dall-e")
-	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/edits") {
+	} else if strings.HasPrefix(normalizedPath, "/v1/images/edits") {
 		//modelRequest.Model = common.GetStringIfEmpty(c.PostForm("model"), "gpt-image-1")
 		contentType := c.ContentType()
 		if slices.Contains([]string{gin.MIMEPOSTForm, gin.MIMEMultipartPOSTForm}, contentType) {
@@ -578,9 +609,11 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		modelRequest.Model = req.Model
+		modelRequest.Model = common.GetStringIfEmpty(req.Model, modelRequest.Model)
 		modelRequest.Group = req.Group
-		common.SetContextKey(c, constant.ContextKeyTokenGroup, modelRequest.Group)
+		if modelRequest.Group != "" {
+			common.SetContextKey(c, constant.ContextKeyTokenGroup, modelRequest.Group)
+		}
 	}
 
 	return &modelRequest, shouldSelectChannel, nil
