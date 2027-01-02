@@ -386,3 +386,85 @@ func TestOaiStreamHandlerClaudeUsageBetweenDeltas(t *testing.T) {
 	assert.Contains(t, tail, `"cache_read_input_tokens":5`)
 	assert.Contains(t, tail, `"output_tokens":4`)
 }
+
+func TestOaiStreamHandlerPreservesTerminalChunkWithoutIncludeUsage(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const contentChunk = `data: {"id":"chatcmpl-7489","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M3","choices":[{"index":0,"delta":{"content":"Hi"}}]}`
+
+	tests := []struct {
+		name      string
+		lastChunk string
+		wantSent  bool
+	}{
+		{
+			name:      "finish_reason stop with empty delta and usage",
+			lastChunk: `data: {"id":"chatcmpl-7489","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M3","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			wantSent:  true,
+		},
+		{
+			name:      "finish_reason tool_calls with empty delta and usage",
+			lastChunk: `data: {"id":"chatcmpl-7489","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M3","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			wantSent:  true,
+		},
+		{
+			name:      "finish_reason length with empty delta and usage",
+			lastChunk: `data: {"id":"chatcmpl-7489","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M3","choices":[{"index":0,"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			wantSent:  true,
+		},
+		{
+			name:      "tool_calls delta without finish_reason and usage",
+			lastChunk: `data: {"id":"chatcmpl-7489","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M3","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			wantSent:  true,
+		},
+		{
+			name:      "usage only chunk with empty choices",
+			lastChunk: `data: {"id":"chatcmpl-7489","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M3","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			wantSent:  false,
+		},
+		{
+			name:      "empty delta with empty finish_reason string and usage",
+			lastChunk: `data: {"id":"chatcmpl-7489","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M3","choices":[{"index":0,"delta":{},"finish_reason":""}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			wantSent:  false,
+		},
+		{
+			name:      "role only delta with usage",
+			lastChunk: `data: {"id":"chatcmpl-7489","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M3","choices":[{"index":0,"delta":{"role":"assistant"}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+			wantSent:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Join([]string{contentChunk, tc.lastChunk, "data: [DONE]", ""}, "\n\n")
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+			stream := true
+			info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "MiniMax-M3", Stream: &stream}, nil)
+			require.NoError(t, err)
+			info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "MiniMax-M3"}
+			info.DisablePing = true
+			require.False(t, info.ShouldIncludeUsage)
+
+			usage, apiErr := OaiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 10, usage.PromptTokens)
+			assert.Equal(t, 2, usage.CompletionTokens)
+
+			got := recorder.Body.String()
+			assert.Contains(t, got, contentChunk)
+			assert.Contains(t, got, "data: [DONE]")
+			if tc.wantSent {
+				assert.Contains(t, got, tc.lastChunk)
+				assert.Less(t, strings.Index(got, tc.lastChunk), strings.Index(got, "data: [DONE]"))
+			} else {
+				assert.NotContains(t, got, tc.lastChunk)
+			}
+		})
+	}
+}
