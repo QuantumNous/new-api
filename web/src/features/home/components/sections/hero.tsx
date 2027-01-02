@@ -27,6 +27,13 @@ import { cn } from '@/lib/utils'
 import { DocsButton } from '../docs-button'
 import { HeroVisual } from '../hero-visual'
 
+const CAPABILITIES = [
+  'Model Access',
+  'Smart Routing',
+  'Unified Billing',
+  'Service Monitoring',
+] as const
+
 interface HeroProps {
   className?: string
   isAuthenticated?: boolean
@@ -37,97 +44,106 @@ export function Hero(props: HeroProps) {
 
   return (
     <section className={cn('relative overflow-hidden', props.className)}>
-      {/* Subtle tint at the top of the hero */}
-      <div
-        aria-hidden
-        className='from-primary/[0.07] via-primary/[0.02] pointer-events-none absolute inset-x-0 top-0 h-[560px] bg-gradient-to-b to-transparent'
-      />
+      <div className='relative mx-auto w-full max-w-7xl px-6 pt-28 pb-14 md:pt-36 md:pb-16'>
+        <div className='grid items-center gap-12 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] xl:gap-10'>
+          {/* Asymmetric copy column */}
+          <div className='max-w-2xl'>
+            <p className='text-primary text-xs font-semibold tracking-[0.18em] uppercase'>
+              {t('AI Application Infrastructure Foundation')}
+            </p>
 
-      <div className='relative mx-auto w-full max-w-7xl px-6 pt-28 pb-16 md:pt-36 md:pb-20'>
-        <div className='mx-auto max-w-3xl text-center'>
-          <span className='border-border/80 bg-background/70 text-muted-foreground inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium'>
-            <span className='bg-primary size-1.5 rounded-full' />
-            {t('AI Application Infrastructure Foundation')}
-          </span>
+            <h1 className='mt-4 text-[2rem] leading-[1.15] font-bold tracking-tight sm:text-5xl sm:leading-[1.08] xl:text-[2.55rem]'>
+              {t('Unified API Gateway for')}{' '}
+              <span className='text-primary sm:block'>
+                {t('Vast Range of AI Models')}
+              </span>
+            </h1>
 
-          <h1 className='mt-6 text-[2rem] leading-[1.15] font-bold tracking-tight sm:text-5xl sm:leading-[1.1] lg:text-6xl'>
-            {t('Unified API Gateway for')}{' '}
-            <span className='text-primary sm:block'>
-              {t('Vast Range of AI Models')}
-            </span>
-          </h1>
+            <p className='text-muted-foreground mt-6 max-w-xl text-base leading-relaxed md:text-lg'>
+              {t(
+                'Access a vast selection of models via a standard, unified API protocol. Power AI applications, manage digital assets, and connect the Future.'
+              )}
+            </p>
 
-          <p className='text-muted-foreground mx-auto mt-6 max-w-2xl text-base leading-relaxed md:text-lg'>
-            {t(
-              'Access a vast selection of models via a standard, unified API protocol. Power AI applications, manage digital assets, and connect the Future.'
-            )}
-          </p>
-
-          <div className='mt-9 flex flex-wrap items-center justify-center gap-3'>
-            {props.isAuthenticated ? (
+            <div className='mt-9 flex flex-wrap items-center gap-3'>
+              {props.isAuthenticated ? (
+                <Button
+                  className='h-11 rounded-lg px-5 text-sm font-medium'
+                  render={<Link to='/dashboard' />}
+                >
+                  {t('Go to Dashboard')}
+                  <ArrowRight className='size-4' />
+                </Button>
+              ) : (
+                <Button
+                  className='h-11 rounded-lg px-5 text-sm font-medium'
+                  render={<Link to='/sign-up' />}
+                >
+                  {t('Get Started')}
+                  <ArrowRight className='size-4' />
+                </Button>
+              )}
               <Button
+                variant='outline'
                 className='h-11 rounded-lg px-5 text-sm font-medium'
-                render={<Link to='/dashboard' />}
+                render={<Link to='/pricing' />}
               >
-                {t('Go to Dashboard')}
-                <ArrowRight className='size-4' />
+                {t('View Pricing')}
               </Button>
-            ) : (
-              <Button
-                className='h-11 rounded-lg px-5 text-sm font-medium'
-                render={<Link to='/sign-up' />}
+              <DocsButton />
+            </div>
+
+            {/* Supported applications */}
+            <div className='text-muted-foreground mt-10 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs'>
+              <span className='font-medium'>{t('Supported Applications')}</span>
+              <a
+                href='https://cherry-ai.com'
+                target='_blank'
+                rel='noopener noreferrer'
+                className='hover:text-foreground inline-flex items-center gap-1.5 text-sm transition-colors'
               >
-                {t('Get Started')}
-                <ArrowRight className='size-4' />
-              </Button>
-            )}
-            <Button
-              variant='outline'
-              className='h-11 rounded-lg px-5 text-sm font-medium'
-              render={<Link to='/pricing' />}
-            >
-              {t('View Pricing')}
-            </Button>
-            <DocsButton />
+                <CherryStudio.Color size={18} />
+                <span>Cherry Studio</span>
+              </a>
+              <a
+                href='https://ccswitch.io'
+                target='_blank'
+                rel='noopener noreferrer'
+                className='hover:text-foreground inline-flex items-center gap-1.5 text-sm transition-colors'
+              >
+                <img
+                  src='https://ccswitch.io/favicon.png'
+                  alt=''
+                  aria-hidden
+                  className='size-4 rounded-sm object-contain'
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none'
+                  }}
+                />
+                <span>CC Switch</span>
+              </a>
+              <span className='inline-flex items-center gap-1.5 text-sm'>
+                <Ellipsis className='size-4' />
+                <span>{t('More Apps')}</span>
+              </span>
+            </div>
           </div>
 
-          {/* Supported applications */}
-          <div className='text-muted-foreground mt-10 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs'>
-            <span className='font-medium'>{t('Supported Applications')}</span>
-            <a
-              href='https://cherry-ai.com'
-              target='_blank'
-              rel='noopener noreferrer'
-              className='hover:text-foreground inline-flex items-center gap-1.5 text-sm transition-colors'
-            >
-              <CherryStudio.Color size={18} />
-              <span>Cherry Studio</span>
-            </a>
-            <a
-              href='https://ccswitch.io'
-              target='_blank'
-              rel='noopener noreferrer'
-              className='hover:text-foreground inline-flex items-center gap-1.5 text-sm transition-colors'
-            >
-              <img
-                src='https://ccswitch.io/favicon.png'
-                alt=''
-                aria-hidden
-                className='size-4 rounded-sm object-contain'
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none'
-                }}
-              />
-              <span>CC Switch</span>
-            </a>
-            <span className='inline-flex items-center gap-1.5 text-sm'>
-              <Ellipsis className='size-4' />
-              <span>{t('More Apps')}</span>
-            </span>
-          </div>
+          {/* Model network */}
+          <HeroVisual className='mx-auto w-full max-w-[600px] xl:mx-0 xl:justify-self-end' />
         </div>
 
-        <HeroVisual className='mx-auto mt-14 max-w-5xl md:mt-16' />
+        {/* Gateway capability strip */}
+        <div className='border-border/60 mt-14 grid grid-cols-2 gap-x-6 gap-y-4 border-t pt-7 sm:grid-cols-4 md:mt-16'>
+          {CAPABILITIES.map((capability) => (
+            <span
+              key={capability}
+              className='text-foreground/90 text-center text-sm font-medium sm:text-base'
+            >
+              {t(capability)}
+            </span>
+          ))}
+        </div>
       </div>
     </section>
   )

@@ -772,30 +772,36 @@ For commercial licensing, please contact support@quantumnous.com
 /* ── Landing night backdrop (dark mode only) ──────────────────────────────
  * The shared dark canvas is a flat neutral charcoal (`--background`), which
  * makes the landing page read as plain grey. The home page therefore paints
- * its own night sky behind the content: an indigo wash derived from
- * `--primary` (so colour presets still tint it), a horizon glow, a faint
- * grid and a star field. Every rule is scoped to `.dark`, and the layers are
- * decorative only (`aria-hidden`, `pointer-events: none`). Stop offsets are
- * in `rem` so the wash is independent of the page height. */
+ * its own night sky behind the content: a cold navy gradient that keeps a
+ * `--primary` tint at every stop (so theme presets still show through and
+ * the long page never fades back into neutral grey), radial washes spread
+ * down the page and a star field — the auth cosmos palette, wider canvas.
+ * Layers are decorative only (`aria-hidden`, `pointer-events: none`). Stop
+ * offsets are in `rem` so the wash is independent of the page height. */
 .home-night-sky {
   position: absolute;
   inset: 0;
   background:
     radial-gradient(
-      120rem 46rem at 50% -16rem,
-      color-mix(in oklch, var(--primary) 34%, transparent) 0%,
-      transparent 66%
+      120rem 60rem at 16% -16rem,
+      color-mix(in oklch, var(--primary) 30%, transparent) 0%,
+      transparent 64%
     ),
     radial-gradient(
-      64rem 30rem at 78% -6rem,
-      color-mix(in oklch, var(--chart-3) 26%, transparent) 0%,
+      84rem 48rem at 90% 4rem,
+      color-mix(in oklch, var(--chart-3) 20%, transparent) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      130rem 90rem at 24% 92rem,
+      color-mix(in oklch, var(--primary) 14%, transparent) 0%,
       transparent 70%
     ),
     linear-gradient(
       180deg,
-      color-mix(in oklch, var(--primary) 18%, oklch(0.14 0.02 264)) 0rem,
-      color-mix(in oklch, var(--primary) 9%, oklch(0.14 0.018 264)) 52rem,
-      color-mix(in oklch, var(--primary) 4%, oklch(0.14 0.014 264)) 100%
+      color-mix(in oklch, var(--primary) 16%, oklch(0.165 0.03 264)) 0rem,
+      color-mix(in oklch, var(--primary) 11%, oklch(0.14 0.028 265)) 64rem,
+      color-mix(in oklch, var(--primary) 8%, oklch(0.115 0.024 266)) 100%
     );
 }
 
@@ -809,24 +815,6 @@ For commercial licensing, please contact support@quantumnous.com
     #000 0%,
     transparent 74%
   );
-}
-
-.home-night-grid {
-  position: absolute;
-  inset: 0;
-  background-image:
-    linear-gradient(
-      to right,
-      color-mix(in oklch, oklch(1 0 0) 7%, transparent) 1px,
-      transparent 1px
-    ),
-    linear-gradient(
-      to bottom,
-      color-mix(in oklch, oklch(1 0 0) 7%, transparent) 1px,
-      transparent 1px
-    );
-  background-size: 68px 68px;
-  background-position: center top;
 }
 
 .home-night-star {
@@ -853,7 +841,6 @@ For commercial licensing, please contact support@quantumnous.com
     animation: none;
   }
 }
-
 
 /* ── Auth cosmos backdrop (sign-in / sign-up / recovery) ────────────────
  * Same night-sky language as the landing page, recomposed around a single
@@ -1020,4 +1007,54 @@ For commercial licensing, please contact support@quantumnous.com
   .auth-cosmos-star {
     animation: none;
   }
+}
+
+/* ── Landing hero network scene ──────────────────────────────────────────
+ * The hero draws the gateway topology straight on the page instead of a
+ * boxed panel: model providers orbit a lit gateway planet and leave through
+ * curved connectors as unified endpoints. Lighting reuses the auth cosmos
+ * language (lit spheres from the lower-left limb, primary tints) without
+ * repeating its composition. */
+.hero-network-glow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    closest-side at 38% 46%,
+    color-mix(in oklch, var(--primary) 14%, transparent) 0%,
+    color-mix(in oklch, var(--primary) 5%, transparent) 46%,
+    transparent 76%
+  );
+  filter: blur(1.25rem);
+}
+
+.hero-planet {
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle at 30% 72%,
+    oklch(1 0 0) 0%,
+    oklch(0.965 0.008 250) 20%,
+    oklch(0.925 0.014 252) 44%,
+    oklch(0.875 0.02 254) 70%,
+    oklch(0.83 0.026 256) 100%
+  );
+  box-shadow:
+    inset 0.5rem -0.5rem 1.4rem -0.3rem oklch(1 0 0 / 0.9),
+    inset -1rem 1rem 3rem 0 oklch(0.76 0.03 256 / 0.4),
+    0 1.2rem 2.6rem -1.4rem oklch(0.55 0.12 250 / 0.35);
+}
+
+.dark .hero-planet {
+  background: radial-gradient(
+    circle at 30% 72%,
+    color-mix(in oklch, var(--primary) 26%, oklch(0.86 0.05 250)) 0%,
+    color-mix(in oklch, var(--primary) 44%, oklch(0.22 0.042 266)) 22%,
+    oklch(0.24 0.045 266) 42%,
+    oklch(0.16 0.03 266) 68%,
+    oklch(0.1 0.018 265) 100%
+  );
+  box-shadow:
+    inset 0.45rem -0.45rem 1.6rem -0.3rem
+      color-mix(in oklch, var(--primary) 26%, white),
+    inset -1.1rem 1.1rem 3rem 0 oklch(0.05 0.008 265 / 0.75),
+    0 0 3.4rem 0.6rem color-mix(in oklch, var(--primary) 16%, transparent);
 }

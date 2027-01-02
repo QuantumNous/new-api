@@ -57,9 +57,9 @@ const STARS = createStars(STAR_COUNT)
  * Landing-page-only night sky painted behind the home content.
  *
  * The shared dark canvas is a flat neutral charcoal, which makes the landing
- * page read as plain grey. These layers add a dedicated backdrop instead: an
- * indigo wash derived from `--primary` (so colour presets still tint it), a
- * horizon glow, a faint grid and a star field.
+ * page read as plain grey. These layers add a dedicated backdrop instead: a
+ * cold night-sky gradient tinted by `--primary` / `--chart-3` (so colour
+ * presets still show through) and a star field.
  *
  * Every layer is `dark:`-gated, so light mode and the rest of the app are
  * untouched. The backdrop is purely decorative: `aria-hidden`, no pointer
@@ -76,7 +76,6 @@ export function HomeBackdrop() {
     >
       <div className='home-night-sky hidden dark:block' />
       <div className='home-night-field hidden dark:block'>
-        <div className='home-night-grid' />
         {STARS.map((star) => (
           <span
             key={`${star.left}-${star.top}`}
