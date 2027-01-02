@@ -36,6 +36,41 @@ func TestGetRequestURLForImageGeneration(t *testing.T) {
 	}
 }
 
+func TestConvertAudioRequestUsesMappedModel(t *testing.T) {
+	t.Parallel()
+
+	c := gin.CreateTestContextOnly(httptest.NewRecorder(), gin.New())
+	info := &relaycommon.RelayInfo{
+		RelayMode:       relayconstant.RelayModeAudioSpeech,
+		OriginModelName: "tts-1",
+	}
+	request := dto.AudioRequest{
+		Model:          "speech-02-hd",
+		Input:          "你好",
+		Voice:          "female-shaonv",
+		ResponseFormat: "mp3",
+	}
+
+	reader, err := (&Adaptor{}).ConvertAudioRequest(c, info, request)
+	if err != nil {
+		t.Fatalf("ConvertAudioRequest returned error: %v", err)
+	}
+
+	var converted MiniMaxTTSRequest
+	if err := json.NewDecoder(reader).Decode(&converted); err != nil {
+		t.Fatalf("decode converted request: %v", err)
+	}
+	if converted.Model != request.Model {
+		t.Fatalf("model = %q, want mapped model %q", converted.Model, request.Model)
+	}
+	if converted.Text != request.Input {
+		t.Fatalf("text = %q, want %q", converted.Text, request.Input)
+	}
+	if converted.VoiceSetting.VoiceID != request.Voice {
+		t.Fatalf("voice_id = %q, want %q", converted.VoiceSetting.VoiceID, request.Voice)
+	}
+}
+
 func TestConvertImageRequest(t *testing.T) {
 	t.Parallel()
 
