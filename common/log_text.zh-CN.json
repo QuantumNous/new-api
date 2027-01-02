@@ -522,6 +522,7 @@
   "failed to initialize i18n: %s": "初始化 i18n 失败: %s",
   "failed to initialize password encryption: %s": "初始化密码加密失败: %s",
   "failed to initialize resources: %s": "初始化资源失败: %s",
+  "failed to initialize storage encryption: %s": "初始化存储加密失败: %s",
   "failed to insert redemption: %s": "保存兑换码失败: %s",
   "failed to invalidate token cache after hard deleting user %d: %v": "永久删除用户 %d 后清除令牌缓存失败: %v",
   "failed to invalidate token cache before batch delete: %s": "批量删除令牌前清除缓存失败: %s",
