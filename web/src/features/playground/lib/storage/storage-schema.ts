@@ -34,6 +34,12 @@ export const playgroundConfigSchema = z.object({
   presence_penalty: z.number().optional(),
   seed: z.number().nullable().optional(),
   stream: z.boolean().optional(),
+  mode: z.enum(['chat', 'image']).optional(),
+  size: z.string().optional(),
+  n: z.number().optional(),
+  negative_prompt: z.string().optional(),
+  prompt_extend: z.boolean().optional(),
+  watermark: z.boolean().optional(),
 })
 
 export const parameterEnabledSchema = z.object({
@@ -71,6 +77,13 @@ const reasoningSchema = z.object({
   durationMs: z.number().optional(),
 })
 
+const generatedImageSchema = z.object({
+  id: z.string(),
+  url: z.string(),
+  revisedPrompt: z.string().optional(),
+  expired: z.boolean().optional(),
+})
+
 const messageSchema = z.object({
   key: z.string(),
   from: messageRoleSchema,
@@ -86,6 +99,8 @@ const messageSchema = z.object({
   isContentComplete: z.boolean().optional(),
   status: messageStatusSchema.optional(),
   errorCode: z.string().nullable().optional(),
+  imageCount: z.number().optional(),
+  generatedImages: z.array(generatedImageSchema).optional(),
 })
 
 export const messagesSchema = z.array(messageSchema)

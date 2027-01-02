@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Image generation is unavailable on this server. Update the server and try again.": "このサーバーは画像生成に対応していません。サーバーを更新してから再試行してください。",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
@@ -7967,6 +7968,22 @@
     "Ready to simplify your AI integration?": "AI 統合をシンプルにしませんか？",
     "Smart Routing": "スマートルーティング",
     "Unified Billing": "統合課金",
-    "Service Monitoring": "サービス監視"
+    "Service Monitoring": "サービス監視",
+    "Image generation": "画像生成",
+    "Generation mode": "生成モード",
+    "Describe the image you want to generate": "生成したい画像を説明してください",
+    "Generating image...": "画像を生成中...",
+    "Image size": "画像サイズ",
+    "Output resolution of the generated image": "生成画像の出力解像度",
+    "Number of images": "画像の枚数",
+    "How many images to generate": "生成する画像の枚数",
+    "Negative prompt": "ネガティブプロンプト",
+    "Describe what to avoid in the generated image": "生成画像に含めたくない内容を説明してください",
+    "Prompt extension": "プロンプト拡張",
+    "Let the model rewrite the prompt before generating": "生成前にモデルへプロンプトを書き換えさせる",
+    "Watermark": "ウォーターマーク",
+    "Add a watermark to the generated image": "生成画像にウォーターマークを追加",
+    "No image models are available in this group. Please switch groups.": "このグループには利用可能な画像生成モデルがありません。グループを切り替えてください。",
+    "Image links expire after a while. Regenerate to view the image again.": "画像リンクは一定時間で期限切れになります。再生成して表示してください。"
   }
 }

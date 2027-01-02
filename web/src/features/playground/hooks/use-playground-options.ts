@@ -41,18 +41,27 @@ import { useTranslation } from 'react-i18next'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { getUserGroups, getUserModels } from '../api'
+import { getModelEndpointTypes, getUserGroups, getUserModels } from '../api'
 import {
+  filterModelsByMode,
   getGroupFallback,
   getModelFallback,
   getOptionLoadErrorMessage,
   shouldClearModelForGroup,
 } from '../lib'
-import type { GroupOption, ModelOption, PlaygroundConfig } from '../types'
+import type {
+  GroupOption,
+  ModelOption,
+  PlaygroundConfig,
+  PlaygroundMode,
+} from '../types'
+
+const MODEL_ENDPOINTS_STALE_TIME_MS = 5 * 60 * 1000
 
 type UsePlaygroundOptionsParams = {
   currentGroup: string
   currentModel: string
+  currentMode: PlaygroundMode
   setGroups: (groups: GroupOption[]) => void
   setModels: (models: ModelOption[]) => void
   updateConfig: <K extends keyof PlaygroundConfig>(
@@ -64,11 +73,26 @@ type UsePlaygroundOptionsParams = {
 export function usePlaygroundOptions({
   currentGroup,
   currentModel,
+  currentMode,
   setGroups,
   setModels,
   updateConfig,
 }: UsePlaygroundOptionsParams) {
   const { t } = useTranslation()
+
+  // Endpoint capability map used to split chat vs image models.
+  // Failures degrade to `undefined` so filtering turns itself off.
+  const { data: endpointTypes } = useQuery({
+    queryKey: ['playground-model-endpoints'],
+    queryFn: async () => {
+      try {
+        return await getModelEndpointTypes()
+      } catch {
+        return undefined
+      }
+    },
+    staleTime: MODEL_ENDPOINTS_STALE_TIME_MS,
+  })
 
   const {
     data: modelsData,
@@ -118,18 +142,30 @@ export function usePlaygroundOptions({
   useEffect(() => {
     if (!modelsData) return
 
-    setModels(modelsData)
-    const fallback = getModelFallback(modelsData, currentModel)
+    const modeModels = filterModelsByMode(
+      modelsData,
+      endpointTypes,
+      currentMode
+    )
+    setModels(modeModels)
+    const fallback = getModelFallback(modeModels, currentModel)
 
     if (fallback) {
       updateConfig('model', fallback)
       return
     }
 
-    if (shouldClearModelForGroup(modelsData, currentModel)) {
+    if (shouldClearModelForGroup(modeModels, currentModel)) {
       updateConfig('model', '')
     }
-  }, [modelsData, currentModel, setModels, updateConfig])
+  }, [
+    modelsData,
+    endpointTypes,
+    currentMode,
+    currentModel,
+    setModels,
+    updateConfig,
+  ])
 
   useEffect(() => {
     if (!groupsData) return

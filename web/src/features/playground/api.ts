@@ -23,6 +23,8 @@ import { API_ENDPOINTS } from './constants'
 import type {
   ChatCompletionRequest,
   ChatCompletionResponse,
+  ImageGenerationRequest,
+  ImageGenerationResponse,
   ModelOption,
   GroupOption,
 } from './types'
@@ -39,6 +41,58 @@ export async function sendChatCompletion(
     skipErrorHandler: true,
   } as Record<string, unknown>)
   return res.data
+}
+
+/**
+ * Send image generation request (non-streaming)
+ */
+export async function sendImageGeneration(
+  payload: ImageGenerationRequest,
+  signal?: AbortSignal
+): Promise<ImageGenerationResponse> {
+  const res = await api.post(API_ENDPOINTS.IMAGE_GENERATIONS, payload, {
+    signal,
+    skipErrorHandler: true,
+  } as Record<string, unknown>)
+  return res.data
+}
+
+/**
+ * Get model -> supported endpoint types map from the pricing feed.
+ * Returns an empty map when the payload is missing or malformed, so callers
+ * can degrade to "no filtering".
+ */
+export async function getModelEndpointTypes(): Promise<
+  Record<string, string[]>
+> {
+  const res = await api.get(API_ENDPOINTS.PRICING, {
+    skipErrorHandler: true,
+  })
+  const payload = res.data as {
+    success?: boolean
+    data?: Array<{
+      model_name?: string
+      supported_endpoint_types?: string[]
+    }>
+  }
+
+  if (!payload?.success || !Array.isArray(payload.data)) {
+    return {}
+  }
+
+  const endpointTypes: Record<string, string[]> = {}
+  for (const model of payload.data) {
+    if (typeof model?.model_name !== 'string') continue
+    endpointTypes[model.model_name] = Array.isArray(
+      model.supported_endpoint_types
+    )
+      ? model.supported_endpoint_types.filter(
+          (type): type is string => typeof type === 'string'
+        )
+      : []
+  }
+
+  return endpointTypes
 }
 
 /**

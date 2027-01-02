@@ -23,6 +23,20 @@ export type MessageStatus = 'loading' | 'streaming' | 'complete' | 'error'
 
 export type PlaygroundMessageLayoutMode = 'alternating' | 'left'
 
+export type PlaygroundMode = 'chat' | 'image'
+
+/**
+ * 生图结果。远程 http(s) 链接随消息写入 localStorage，渲染时由浏览器实时下载；
+ * data URL（b64_json 响应）体积过大，只在内存里，刷新后按过期处理。
+ */
+export interface GeneratedImage {
+  id: string
+  url: string
+  revisedPrompt?: string
+  /** 链接已失效（加载失败）：落盘后不再重复请求，瓦片直接显示过期态 */
+  expired?: boolean
+}
+
 export interface MessageVersion {
   id: string
   content: string
@@ -60,6 +74,10 @@ export interface Message {
   isContentComplete?: boolean
   status?: MessageStatus
   errorCode?: string | null
+  /** 生图结果；远程链接随消息落盘，渲染时实时下载 */
+  generatedImages?: GeneratedImage[]
+  /** 本次生图请求的张数，用于骨架占位与刷新后的过期提示 */
+  imageCount?: number
 }
 
 // API payload types
@@ -139,6 +157,35 @@ export interface PlaygroundConfig {
   presence_penalty: number
   seed: number | null
   stream: boolean
+  mode: PlaygroundMode
+  size: string
+  n: number
+  negative_prompt: string
+  prompt_extend: boolean
+  watermark: boolean
+}
+
+// Image generation payload types
+export interface ImageGenerationRequest {
+  model: string
+  group?: string
+  prompt: string
+  n?: number
+  size?: string
+  seed?: number
+  negative_prompt?: string
+  prompt_extend?: boolean
+  watermark?: boolean
+}
+
+export interface ImageGenerationResponse {
+  created?: number
+  data?: Array<{
+    url?: string
+    b64_json?: string
+    revised_prompt?: string
+  }>
+  usage?: Record<string, unknown>
 }
 
 export interface ParameterEnabled {

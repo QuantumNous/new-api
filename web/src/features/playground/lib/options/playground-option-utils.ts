@@ -16,7 +16,39 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { GroupOption, ModelOption } from '../../types'
+import type { GroupOption, ModelOption, PlaygroundMode } from '../../types'
+
+/** endpoint type required by the chat completion relay */
+export const CHAT_ENDPOINT_TYPE = 'openai'
+
+/** endpoint type required by the image generation relay */
+export const IMAGE_ENDPOINT_TYPE = 'image-generation'
+
+/**
+ * Keep the models whose endpoint capability matches the active mode.
+ * The endpoint map comes from /api/pricing; when it is unavailable the
+ * filter degrades to "no filtering" so the playground keeps working.
+ * A model missing from the map is kept in chat mode and dropped in image
+ * mode, because image generation needs positive capability evidence.
+ */
+export function filterModelsByMode(
+  models: ModelOption[],
+  endpointTypes: Record<string, string[]> | undefined,
+  mode: PlaygroundMode
+): ModelOption[] {
+  if (!endpointTypes || Object.keys(endpointTypes).length === 0) {
+    return models
+  }
+
+  const requiredType =
+    mode === 'image' ? IMAGE_ENDPOINT_TYPE : CHAT_ENDPOINT_TYPE
+
+  return models.filter((model) => {
+    const types = endpointTypes[model.value]
+    if (!types) return mode === 'chat'
+    return types.includes(requiredType)
+  })
+}
 
 export function getModelFallback(
   models: ModelOption[],

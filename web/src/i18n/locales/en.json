@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Image generation is unavailable on this server. Update the server and try again.": "Image generation is unavailable on this server. Update the server and try again.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
@@ -7967,6 +7968,22 @@
     "Ready to simplify your AI integration?": "Ready to simplify your AI integration?",
     "Smart Routing": "Smart Routing",
     "Unified Billing": "Unified Billing",
-    "Service Monitoring": "Service Monitoring"
+    "Service Monitoring": "Service Monitoring",
+    "Image generation": "Image generation",
+    "Generation mode": "Generation mode",
+    "Describe the image you want to generate": "Describe the image you want to generate",
+    "Generating image...": "Generating image...",
+    "Image size": "Image size",
+    "Output resolution of the generated image": "Output resolution of the generated image",
+    "Number of images": "Number of images",
+    "How many images to generate": "How many images to generate",
+    "Negative prompt": "Negative prompt",
+    "Describe what to avoid in the generated image": "Describe what to avoid in the generated image",
+    "Prompt extension": "Prompt extension",
+    "Let the model rewrite the prompt before generating": "Let the model rewrite the prompt before generating",
+    "Watermark": "Watermark",
+    "Add a watermark to the generated image": "Add a watermark to the generated image",
+    "No image models are available in this group. Please switch groups.": "No image models are available in this group. Please switch groups.",
+    "Image links expire after a while. Regenerate to view the image again.": "Image links expire after a while. Regenerate to view the image again."
   }
 }

@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Image generation is unavailable on this server. Update the server and try again.": "Этот сервер не поддерживает генерацию изображений. Обновите сервер и повторите попытку.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
@@ -7967,6 +7968,22 @@
     "Ready to simplify your AI integration?": "Готовы упростить интеграцию ИИ?",
     "Smart Routing": "Умная маршрутизация",
     "Unified Billing": "Единая оплата",
-    "Service Monitoring": "Мониторинг сервисов"
+    "Service Monitoring": "Мониторинг сервисов",
+    "Image generation": "Генерация изображений",
+    "Generation mode": "Режим генерации",
+    "Describe the image you want to generate": "Опишите изображение, которое хотите создать",
+    "Generating image...": "Генерация изображения...",
+    "Image size": "Размер изображения",
+    "Output resolution of the generated image": "Выходное разрешение создаваемого изображения",
+    "Number of images": "Количество изображений",
+    "How many images to generate": "Сколько изображений создать",
+    "Negative prompt": "Негативный промпт",
+    "Describe what to avoid in the generated image": "Опишите, чего следует избегать в изображении",
+    "Prompt extension": "Расширение промпта",
+    "Let the model rewrite the prompt before generating": "Разрешить модели переписать промпт перед генерацией",
+    "Watermark": "Водяной знак",
+    "Add a watermark to the generated image": "Добавить водяной знак на созданное изображение",
+    "No image models are available in this group. Please switch groups.": "В этой группе нет доступных моделей генерации изображений. Переключите группу.",
+    "Image links expire after a while. Regenerate to view the image again.": "Ссылки на изображения истекают. Сгенерируйте заново, чтобы увидеть изображение."
   }
 }

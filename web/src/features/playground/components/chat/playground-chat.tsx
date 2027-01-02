@@ -52,6 +52,7 @@ interface PlaygroundChatProps {
   onRegenerateMessage?: (message: MessageType) => void
   onEditMessage?: (message: MessageType) => void
   onDeleteMessage?: (message: MessageType) => void
+  onGeneratedImageExpired?: (message: MessageType, imageId: string) => void
   onSelectPrompt?: (prompt: string) => void
   isGenerating?: boolean
   isLoadingMessages?: boolean
@@ -68,6 +69,7 @@ export function PlaygroundChat({
   onRegenerateMessage,
   onEditMessage,
   onDeleteMessage,
+  onGeneratedImageExpired,
   onSelectPrompt,
   isGenerating = false,
   isLoadingMessages = false,
@@ -163,6 +165,11 @@ export function PlaygroundChat({
               }
               isSourceVisible={isSourceVisible}
               message={message}
+              onImageExpired={
+                onGeneratedImageExpired
+                  ? (imageId) => onGeneratedImageExpired(message, imageId)
+                  : undefined
+              }
               errorActions={
                 isError ? (
                   <MessageErrorActions

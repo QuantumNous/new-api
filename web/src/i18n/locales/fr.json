@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Image generation is unavailable on this server. Update the server and try again.": "Ce serveur ne prend pas en charge la génération d'images. Mettez le serveur à jour et réessayez.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
@@ -7967,6 +7968,22 @@
     "Ready to simplify your AI integration?": "Prêt à simplifier votre intégration IA ?",
     "Smart Routing": "Routage intelligent",
     "Unified Billing": "Facturation unifiée",
-    "Service Monitoring": "Supervision des services"
+    "Service Monitoring": "Supervision des services",
+    "Image generation": "Génération d'images",
+    "Generation mode": "Mode de génération",
+    "Describe the image you want to generate": "Décrivez l'image que vous souhaitez générer",
+    "Generating image...": "Génération de l'image...",
+    "Image size": "Taille de l'image",
+    "Output resolution of the generated image": "Résolution de sortie de l'image générée",
+    "Number of images": "Nombre d'images",
+    "How many images to generate": "Combien d'images générer",
+    "Negative prompt": "Prompt négatif",
+    "Describe what to avoid in the generated image": "Décrivez ce qu'il faut éviter dans l'image générée",
+    "Prompt extension": "Extension du prompt",
+    "Let the model rewrite the prompt before generating": "Laisser le modèle réécrire le prompt avant la génération",
+    "Watermark": "Filigrane",
+    "Add a watermark to the generated image": "Ajouter un filigrane à l'image générée",
+    "No image models are available in this group. Please switch groups.": "Aucun modèle de génération d'images n'est disponible dans ce groupe. Veuillez changer de groupe.",
+    "Image links expire after a while. Regenerate to view the image again.": "Les liens des images expirent au bout d'un certain temps. Régénérez pour revoir l'image."
   }
 }

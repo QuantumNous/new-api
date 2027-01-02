@@ -44,6 +44,10 @@ type StoredEnvelope<T> = {
 }
 
 const TRUNCATED_CONTENT_SUFFIX = '\n\n[...]'
+// 生成图只有远程链接值得落盘：data URL（b64_json 响应）单张就可能上 MB，
+// 会撞上 MAX_STORED_MESSAGES_BYTES 的读取上限，连带把整段历史清掉。
+const PERSISTABLE_IMAGE_URL_PATTERN = /^https?:\/\//i
+const MAX_PERSISTED_IMAGE_URL_CHARS = 2048
 const MIN_PREFIX_COLLAPSE_LENGTH = 2000
 const MIN_REPEATED_SECTION_COUNT = 3
 const SECTION_HEADING_LINE_PATTERN = /^#{2,6}\s+\d+\.\s+.+$/gm
@@ -109,6 +113,34 @@ function trimMessages(messages: Message[]): Message[] {
   }
 
   return messages.slice(-MAX_STORED_MESSAGES)
+}
+
+function isPersistableImageUrl(url: string): boolean {
+  return (
+    url.length <= MAX_PERSISTED_IMAGE_URL_CHARS &&
+    PERSISTABLE_IMAGE_URL_PATTERN.test(url)
+  )
+}
+
+/**
+ * Drop generated images that cannot be re-downloaded after a reload.
+ * Inline data URLs stay in memory only; the message keeps its `imageCount`,
+ * so the expiry hint still explains where the picture went.
+ */
+function sanitizeMessageForSave(message: Message): Message {
+  const generatedImages = message.generatedImages
+  if (!generatedImages || generatedImages.length === 0) {
+    return message
+  }
+
+  const persistable = generatedImages.filter((image) =>
+    isPersistableImageUrl(image.url)
+  )
+  if (persistable.length === generatedImages.length) {
+    return message
+  }
+
+  return { ...message, generatedImages: persistable }
 }
 
 function getMessageSize(message: Message): number {
@@ -392,7 +424,8 @@ export function loadMessages(): Message[] | null {
 export function saveMessages(messages: Message[]): void {
   try {
     const trimmed = trimMessages(messages)
-    const parsed = messagesSchema.parse(trimmed) as Message[]
+    const persistable = trimmed.map(sanitizeMessageForSave)
+    const parsed = messagesSchema.parse(persistable) as Message[]
     writeStoredValue(STORAGE_KEYS.MESSAGES, parsed)
   } catch (error) {
     // eslint-disable-next-line no-console

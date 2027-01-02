@@ -29,6 +29,7 @@ import {
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
 
+import { PLAYGROUND_MODES } from '../../constants'
 import {
   MAX_PLAYGROUND_IMAGE_BYTES,
   MAX_PLAYGROUND_IMAGE_FILES,
@@ -93,9 +94,13 @@ export function PlaygroundInput({
 }: PlaygroundInputProps) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
+  const isImageMode = config.mode === PLAYGROUND_MODES.IMAGE
+  const showImageModelHint =
+    isImageMode && !isModelLoading && models.length === 0
 
   const handleSubmit = (message: PromptInputMessage) => {
-    const images = toMessageImages(message.files)
+    // Image generation takes its prompt from the text only.
+    const images = isImageMode ? [] : toMessageImages(message.files)
     const submittableText = getSubmittableInputText(
       message,
       disabled,
@@ -110,6 +115,13 @@ export function PlaygroundInput({
 
   return (
     <div className='grid shrink-0 gap-4 px-1 md:pb-4'>
+      {showImageModelHint && (
+        <p className='text-muted-foreground px-1 text-xs'>
+          {t(
+            'No image models are available in this group. Please switch groups.'
+          )}
+        </p>
+      )}
       <PromptInput
         accept='image/*'
         className='relative'
@@ -120,11 +132,13 @@ export function PlaygroundInput({
         groupClassName='bg-background/95 dark:bg-background/80 border-border/70 shadow-[0_18px_60px_-32px_rgba(0,0,0,0.65)] ring-1 ring-foreground/5 rounded-xl overflow-hidden transition-all duration-200 focus-within:border-primary/45 focus-within:ring-primary/15 focus-within:shadow-[0_22px_70px_-34px_rgba(0,0,0,0.75)]'
         onSubmit={handleSubmit}
       >
-        <PromptInputHeader className='px-3 pt-3 empty:hidden'>
-          <PromptInputAttachments>
-            {(attachment) => <PlaygroundAttachment data={attachment} />}
-          </PromptInputAttachments>
-        </PromptInputHeader>
+        {!isImageMode && (
+          <PromptInputHeader className='px-3 pt-3 empty:hidden'>
+            <PromptInputAttachments>
+              {(attachment) => <PlaygroundAttachment data={attachment} />}
+            </PromptInputAttachments>
+          </PromptInputHeader>
+        )}
 
         <PromptInputTextarea
           autoComplete='off'
@@ -134,7 +148,11 @@ export function PlaygroundInput({
           className='min-h-20 px-5 pt-4 pb-3 leading-7 md:min-h-24 md:text-base'
           disabled={disabled}
           onChange={(event) => setText(event.target.value)}
-          placeholder={t('Ask anything')}
+          placeholder={
+            isImageMode
+              ? t('Describe the image you want to generate')
+              : t('Ask anything')
+          }
           value={text}
         />
 
@@ -145,6 +163,7 @@ export function PlaygroundInput({
             groupValue={groupValue}
             isGenerating={isGenerating}
             isModelLoading={isModelLoading}
+            mode={config.mode}
             models={models}
             modelValue={modelValue}
             onGroupChange={onGroupChange}

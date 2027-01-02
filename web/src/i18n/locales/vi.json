@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Image generation is unavailable on this server. Update the server and try again.": "Máy chủ này không hỗ trợ tạo ảnh. Vui lòng cập nhật máy chủ rồi thử lại.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
@@ -7967,6 +7968,22 @@
     "Ready to simplify your AI integration?": "Sẵn sàng đơn giản hóa tích hợp AI của bạn?",
     "Smart Routing": "Định tuyến thông minh",
     "Unified Billing": "Thanh toán thống nhất",
-    "Service Monitoring": "Giám sát dịch vụ"
+    "Service Monitoring": "Giám sát dịch vụ",
+    "Image generation": "Tạo ảnh",
+    "Generation mode": "Chế độ tạo",
+    "Describe the image you want to generate": "Mô tả hình ảnh bạn muốn tạo",
+    "Generating image...": "Đang tạo ảnh...",
+    "Image size": "Kích thước ảnh",
+    "Output resolution of the generated image": "Độ phân giải đầu ra của ảnh được tạo",
+    "Number of images": "Số lượng ảnh",
+    "How many images to generate": "Số ảnh cần tạo",
+    "Negative prompt": "Lời nhắc phủ định",
+    "Describe what to avoid in the generated image": "Mô tả những gì cần tránh trong ảnh được tạo",
+    "Prompt extension": "Mở rộng lời nhắc",
+    "Let the model rewrite the prompt before generating": "Cho phép mô hình viết lại lời nhắc trước khi tạo",
+    "Watermark": "Hình mờ",
+    "Add a watermark to the generated image": "Thêm hình mờ vào ảnh được tạo",
+    "No image models are available in this group. Please switch groups.": "Nhóm này không có mô hình tạo ảnh khả dụng. Vui lòng chuyển nhóm.",
+    "Image links expire after a while. Regenerate to view the image again.": "Liên kết ảnh sẽ hết hạn sau một thời gian. Hãy tạo lại để xem ảnh."
   }
 }

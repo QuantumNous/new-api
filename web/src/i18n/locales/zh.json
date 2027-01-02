@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Image generation is unavailable on this server. Update the server and try again.": "当前服务器不支持图像生成，请更新服务器后重试。",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
@@ -7967,6 +7968,22 @@
     "Ready to simplify your AI integration?": "准备好简化你的 AI 接入了吗？",
     "Smart Routing": "智能路由",
     "Unified Billing": "统一计费",
-    "Service Monitoring": "服务监控"
+    "Service Monitoring": "服务监控",
+    "Image generation": "图像生成",
+    "Generation mode": "生成模式",
+    "Describe the image you want to generate": "描述你想生成的图像",
+    "Generating image...": "正在生成图像...",
+    "Image size": "图像尺寸",
+    "Output resolution of the generated image": "生成图像的输出分辨率",
+    "Number of images": "图像数量",
+    "How many images to generate": "一次生成多少张图像",
+    "Negative prompt": "负向提示词",
+    "Describe what to avoid in the generated image": "描述生成图像中要避免的内容",
+    "Prompt extension": "提示词扩写",
+    "Let the model rewrite the prompt before generating": "生成前由模型重写提示词",
+    "Watermark": "水印",
+    "Add a watermark to the generated image": "为生成的图像添加水印",
+    "No image models are available in this group. Please switch groups.": "当前分组没有可用的图像生成模型，请切换分组。",
+    "Image links expire after a while. Regenerate to view the image again.": "图像链接会过期，请重新生成以再次查看。"
   }
 }

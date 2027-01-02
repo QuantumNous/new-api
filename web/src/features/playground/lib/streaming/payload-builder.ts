@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type {
   ChatCompletionRequest,
+  ImageGenerationRequest,
   Message,
   PlaygroundConfig,
   ParameterEnabled,
@@ -66,6 +67,43 @@ export function buildChatCompletionPayload(
 
   if (parameterEnabled.seed && config.seed !== null) {
     payload.seed = config.seed
+  }
+
+  return payload
+}
+
+/**
+ * Build an image generation payload.
+ * model/group/prompt/n/size are always sent; optional fields are only sent
+ * when they carry a non-default value so upstream whitelists stay happy.
+ */
+export function buildImageGenerationPayload(
+  prompt: string,
+  config: PlaygroundConfig
+): ImageGenerationRequest {
+  const payload: ImageGenerationRequest = {
+    model: config.model,
+    group: config.group,
+    prompt,
+    n: config.n,
+    size: config.size,
+  }
+
+  if (config.seed !== null) {
+    payload.seed = config.seed
+  }
+
+  const negativePrompt = config.negative_prompt.trim()
+  if (negativePrompt) {
+    payload.negative_prompt = negativePrompt
+  }
+
+  if (config.prompt_extend) {
+    payload.prompt_extend = true
+  }
+
+  if (config.watermark) {
+    payload.watermark = true
   }
 
   return payload
