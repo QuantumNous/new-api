@@ -134,6 +134,9 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 			p -= cc1h
 		}
 		if usedVars["img"] {
+			if usedVars["cr"] && imgCR == 0 {
+				img = float64(imageTokensAfterCacheRead(usage))
+			}
 			p -= img
 		}
 		if usedVars["img_cr"] {

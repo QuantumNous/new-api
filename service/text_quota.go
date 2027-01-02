@@ -91,6 +91,17 @@ func cacheWriteTokensTotal(summary textQuotaSummary) int {
 	return summary.CacheCreationTokens
 }
 
+// imageTokensAfterCacheRead bounds the separate image charge when both counts
+// are part of the prompt. The cache may contain text, so remove only the
+// overlap forced by the prompt total. Keep inconsistent upstream counts as-is.
+func imageTokensAfterCacheRead(usage *dto.Usage) int {
+	cached, images := usage.PromptTokensDetails.CachedTokens, usage.PromptTokensDetails.ImageTokens
+	if cached <= 0 || cached > usage.PromptTokens || images > usage.PromptTokens {
+		return images
+	}
+	return min(images, usage.PromptTokens-cached)
+}
+
 func isLegacyClaudeDerivedOpenAIUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) bool {
 	if relayInfo == nil || usage == nil {
 		return false
@@ -284,7 +295,6 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
 	dCacheTokens := decimal.NewFromInt(int64(summary.CacheTokens))
-	dImageTokens := decimal.NewFromInt(int64(summary.ImageTokens))
 	dAudioTokens := decimal.NewFromInt(int64(summary.AudioTokens))
 	dCompletionTokens := decimal.NewFromInt(int64(summary.CompletionTokens))
 	dCachedCreationTokens := decimal.NewFromInt(int64(summary.CacheCreationTokens))
@@ -333,7 +343,12 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		}
 
 		var imageTokensWithRatio decimal.Decimal
-		if !dImageTokens.IsZero() {
+		if summary.ImageTokens != 0 {
+			images := summary.ImageTokens
+			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
+				images = imageTokensAfterCacheRead(usage)
+			}
+			dImageTokens := decimal.NewFromInt(int64(images))
 			baseTokens = baseTokens.Sub(dImageTokens)
 			imageTokensWithRatio = dImageTokens.Mul(dImageRatio)
 		}

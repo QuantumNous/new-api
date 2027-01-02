@@ -760,6 +760,58 @@ func TestBuildTieredTokenParams_GPT_WithImage(t *testing.T) {
 	}
 }
 
+func TestImageInputOverlapsCacheRead(t *testing.T) {
+	gemini := effectiveBillingUsage(&dto.Usage{BillingUsage: dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{
+		PromptTokenCount: 24_643, CachedContentTokenCount: 24_503, CandidatesTokenCount: 3_110,
+		PromptTokensDetails: []dto.GeminiPromptTokensDetails{{Modality: "IMAGE", TokenCount: 22_000}},
+	})})
+	openAI := &dto.Usage{PromptTokens: 100_000, CompletionTokens: 200,
+		PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 99_000, ImageTokens: 5_000}}
+	for _, tc := range []struct {
+		name                                                string
+		usage                                               *dto.Usage
+		modelRatio, cacheRatio, imageRatio, completionRatio float64
+		expr                                                string
+		want                                                int
+	}{
+		{"Gemini", gemini, 0.75, 0.1, 1, 6, "p * 1.5 + cr * 0.15 + img * 1.5 + c * 9", 15_938},
+		{"OpenAI compatible", openAI, 0.5, 0.25, 1, 3, "p + cr * 0.25 + img + c * 3", 13_175},
+		{"distinct image price", &dto.Usage{PromptTokens: 1_000, CompletionTokens: 100,
+			PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 600, ImageTokens: 500}},
+			30, 1, 2, 2, "p * 60 + cr * 60 + img * 120 + c * 120", 48_000},
+		{"entire prompt cached", &dto.Usage{PromptTokens: 1_000, CompletionTokens: 20,
+			PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 1_000, ImageTokens: 300}},
+			0.5, 0.25, 2, 3, "p + cr * 0.25 + img * 2 + c * 3", 155},
+		{"cache may be text only", &dto.Usage{PromptTokens: 1_000,
+			PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 200, ImageTokens: 300}},
+			0.5, 0.25, 2, 3, "p + cr * 0.25 + img * 2 + c * 3", 575},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{PriceData: types.PriceData{
+				ModelRatio: tc.modelRatio, CacheRatio: tc.cacheRatio, ImageRatio: tc.imageRatio, CompletionRatio: tc.completionRatio,
+				GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1},
+			}}
+			rawImages := tc.usage.PromptTokensDetails.ImageTokens
+			summary := calculateTextQuotaSummary(newBillingTestContext(t), info, tc.usage)
+			assert.Equal(t, tc.want, summary.Quota)
+			assert.Equal(t, rawImages, summary.ImageTokens)
+
+			params := BuildTieredTokenParams(tc.usage, false, billingexpr.UsedVars(tc.expr))
+			result, err := billingexpr.ComputeTieredQuota(makeSnapshot(tc.expr, 1, 0, 0), params)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result.ActualQuotaAfterGroup)
+			assert.Equal(t, float64(tc.usage.PromptTokens), params.Len)
+			assert.Zero(t, params.ImgCR)
+			assert.Equal(t, rawImages, tc.usage.PromptTokensDetails.ImageTokens)
+		})
+	}
+
+	// An expression without a cache price still charges all image input.
+	params := BuildTieredTokenParams(openAI, false, billingexpr.UsedVars("p + img * 2"))
+	assert.Equal(t, 95_000.0, params.P)
+	assert.Equal(t, 5_000.0, params.Img)
+}
+
 func TestImageCacheBilling(t *testing.T) {
 	const expression = `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`
 	for _, tc := range []struct {
