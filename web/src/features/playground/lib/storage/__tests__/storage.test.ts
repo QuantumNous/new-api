@@ -107,3 +107,57 @@ test('storage calls without a signed-in user do not persist shared data', () => 
   expect(loadParameterEnabled()).toEqual({})
   expect(localStorage.length).toBe(0)
 })
+
+test('persists remote generated image links and drops inline data URLs', () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
+  saveMessages([
+    {
+      key: 'assistant-images',
+      from: 'assistant',
+      versions: [{ id: 'v1', content: '' }],
+      status: 'complete',
+      imageCount: 2,
+      generatedImages: [
+        {
+          id: 'remote',
+          url: 'https://cdn.example.com/a.png',
+          revisedPrompt: 'a red fox',
+        },
+        { id: 'inline', url: 'data:image/png;base64,AAAA' },
+        { id: 'dead', url: 'https://cdn.example.com/b.png', expired: true },
+      ],
+    },
+  ])
+
+  const restored = loadMessages()
+  expect(restored).toHaveLength(1)
+  // 刷新后链接还在（浏览器重新下载），过期标记也保留
+  expect(restored?.[0].generatedImages).toEqual([
+    {
+      id: 'remote',
+      url: 'https://cdn.example.com/a.png',
+      revisedPrompt: 'a red fox',
+    },
+    { id: 'dead', url: 'https://cdn.example.com/b.png', expired: true },
+  ])
+  expect(restored?.[0].imageCount).toBe(2)
+})
+
+test('keeps imageCount when every generated image link is unusable inline', () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
+  saveMessages([
+    {
+      key: 'assistant-inline',
+      from: 'assistant',
+      versions: [{ id: 'v1', content: '' }],
+      status: 'complete',
+      imageCount: 1,
+      generatedImages: [{ id: 'inline', url: 'data:image/png;base64,AAAA' }],
+    },
+  ])
+
+  const restored = loadMessages()
+  expect(restored?.[0].generatedImages).toEqual([])
+  // imageCount 仍在 → 渲染时走“链接已过期”提示
+  expect(restored?.[0].imageCount).toBe(1)
+})
