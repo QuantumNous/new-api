@@ -1324,8 +1324,17 @@ func TestDoubaoNativeOfficialBodies(t *testing.T) {
 			"data": map[string]any{"id": "task_pub", "model": seedance, "status": "running"}})
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"id": "task_pub", "model": seedance, "status": "failed", "error": map[string]any{"code": "InternalServiceError", "message": "task timed out"}}, failed)
+		query := map[string]any{"taskId": "task_up", "publicTaskId": "task_pub"}
+		for _, body := range []map[string]any{
+			{"id": "task_pub", "status": "succeeded", "content": map[string]any{"video_url": "https://cdn.example/other.mp4"}, "usage": map[string]any{"total_tokens": 1200}},
+			{"id": "other", "status": "failed"},
+			{"status": "running"},
+		} {
+			result, err := call([]string{"parseTaskResult"}, query, body)
+			assert.Error(t, err, "unexpected poll result: %v", result)
+		}
 		for _, status := range []string{"pending", "processing"} {
-			result, err := call([]string{"parseTaskResult"}, map[string]any{}, map[string]any{"status": status})
+			result, err := call([]string{"parseTaskResult"}, query, map[string]any{"id": "task_up", "status": status})
 			require.NoError(t, err)
 			assert.Equal(t, "UNKNOWN", result["status"], "%s is not an Ark status", status)
 		}

@@ -950,6 +950,7 @@ func TestUpdateVideoSingleTaskPollClassification(t *testing.T) {
 	testCases := []struct {
 		name          string
 		statusCode    int
+		body          []byte
 		fetchErr      error
 		parse         *relaycommon.TaskInfo
 		parseErr      error
@@ -987,6 +988,25 @@ func TestUpdateVideoSingleTaskPollClassification(t *testing.T) {
 			wantFailures:  3,
 			wantRefund:    true,
 			wantReason:    "Failed to query the upstream task status",
+		},
+		{
+			name:          "new api response with the local id cannot complete the upstream task",
+			body:          []byte(`{"code":"success","data":{"task_id":"task_poll_class","status":"SUCCESS","data":{"id":"other"}}}`),
+			wantStatus:    model.TaskStatusInProgress,
+			wantFailures:  1,
+			wantUnchanged: true,
+		},
+		{
+			name:          "new api response without a task id cannot fail the current task",
+			body:          []byte(`{"code":"success","data":{"status":"FAILURE"}}`),
+			wantStatus:    model.TaskStatusInProgress,
+			wantFailures:  1,
+			wantUnchanged: true,
+		},
+		{
+			name:       "new api response with the upstream id updates the task",
+			body:       []byte(`{"code":"success","data":{"task_id":"upstream_poll_class","status":"QUEUED"}}`),
+			wantStatus: model.TaskStatusQueued,
 		},
 		{
 			name:          "UNKNOWN increments",
@@ -1057,7 +1077,7 @@ func TestUpdateVideoSingleTaskPollClassification(t *testing.T) {
 			}
 			require.NoError(t, model.DB.Create(task).Error)
 
-			adaptor := &scriptedPollingAdaptor{statusCode: testCase.statusCode, fetchErr: testCase.fetchErr, parse: testCase.parse, parseErr: testCase.parseErr}
+			adaptor := &scriptedPollingAdaptor{statusCode: testCase.statusCode, body: testCase.body, fetchErr: testCase.fetchErr, parse: testCase.parse, parseErr: testCase.parseErr}
 			require.NoError(t, updateVideoSingleTask(context.Background(), adaptor, ch, task.GetUpstreamTaskID(), map[string]*model.Task{
 				task.GetUpstreamTaskID(): task,
 			}))
@@ -1068,6 +1088,7 @@ func TestUpdateVideoSingleTaskPollClassification(t *testing.T) {
 			assert.Equal(t, testCase.wantFailures, persisted.PrivateData.PollFailures)
 			if testCase.wantUnchanged {
 				assert.Empty(t, persisted.FailReason)
+				assert.JSONEq(t, "{}", string(persisted.Data))
 			}
 			if testCase.wantReason != "" {
 				assert.Equal(t, testCase.wantReason, persisted.FailReason)
